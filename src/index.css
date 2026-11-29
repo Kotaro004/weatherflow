@@ -89,3 +89,7 @@ body{overflow-x:clip}
 .weather-bg{position:fixed;inset:0;z-index:-1;width:100%;height:100%;min-height:100vh;min-height:100dvh;overflow:hidden;pointer-events:none}
 .app-content{z-index:1;width:min(1160px,100%);padding:max(28px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(40px,calc(env(safe-area-inset-bottom) + 32px)) max(20px,env(safe-area-inset-left))}
 @media(max-width:560px){.app-content{width:100%;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(48px,calc(env(safe-area-inset-bottom) + 36px)) max(16px,env(safe-area-inset-left))}}
+
+/* Wind direction: crisp compass arrow with a smooth directional update */
+.metric>span .wind-direction-arrow{display:block;width:21px;height:21px;overflow:visible;transition:transform .35s ease;transform-origin:50% 50%}
+@media(prefers-reduced-motion:reduce){.metric>span .wind-direction-arrow{transition:none}}
