@@ -1,20 +1,138 @@
-import React,{useEffect,useMemo,useState}from'react';
-import SearchBar from'./components/SearchBar';import CurrentWeather from'./components/CurrentWeather';import HourlyForecast from'./components/HourlyForecast';import TemperatureChart from'./components/TemperatureChart';import DailyForecast from'./components/DailyForecast';import WeatherBackground from'./components/WeatherBackground';import Favorites from'./components/Favorites';import UnitToggle from'./components/UnitToggle';import ThemeToggle from'./components/ThemeToggle';import Skeletons from'./components/Skeletons';import ErrorMessage from'./components/ErrorMessage';import useWeather from'./hooks/useWeather';import useGeolocation from'./hooks/useGeolocation';import useLocalStorage from'./hooks/useLocalStorage';import{getWeatherInfo}from'./utils/weatherCodes';
-const DEFAULT={name:'Barcelona',admin:'Cataluña',country:'España',latitude:41.3851,longitude:2.1734};
-export default function App(){
- const[location,setLocation]=useLocalStorage('wf-location',DEFAULT),[favorites,setFavorites]=useLocalStorage('wf-favorites',[]),[unit,setUnit]=useLocalStorage('wf-temperature','C'),[windUnit,setWindUnit]=useLocalStorage('wf-wind','kmh'),[theme,setTheme]=useLocalStorage('wf-theme','system'),[systemDark,setSystemDark]=useState(()=>window.matchMedia('(prefers-color-scheme: dark)').matches);
- const geo=useGeolocation(),{weather,loading,error,retry}=useWeather(location.latitude,location.longitude);
- useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)'),change=e=>setSystemDark(e.matches);media.addEventListener('change',change);return()=>media.removeEventListener('change',change)},[]);
- const activeTheme=theme==='system'?(systemDark?'dark':'light'):theme;
- useEffect(()=>{document.documentElement.dataset.theme=activeTheme;const color=activeTheme==='light'?'#dbe8f8':'#111a2a';document.querySelectorAll('meta[name="theme-color"]').forEach(meta=>meta.setAttribute('content',color))},[activeTheme]);
- useEffect(()=>{if(geo.location)setLocation({...geo.location,name:'Mi ubicación',admin:'Ubicación actual',country:''})},[geo.location,setLocation]);
- const condition=useMemo(()=>weather?getWeatherInfo(weather.current.weather_code):{type:'clear'},[weather]);
- const toggleFavorite=item=>{if(item){setFavorites(prev=>prev.filter(x=>x.latitude!==item.latitude||x.longitude!==item.longitude));return}setFavorites(prev=>prev.some(x=>x.latitude===location.latitude&&x.longitude===location.longitude)?prev:[...prev,location])};
- return <main className="app-shell"><WeatherBackground type={condition.type} isDay={weather?Boolean(weather.current.is_day):true}/><div className="app-content">
- <header className="topbar"><a className="brand" href="#top" aria-label="WeatherFlow inicio"><span className="brand-mark">W</span><span>weather<span>flow</span></span></a><div className="header-actions"><UnitToggle unit={unit} windUnit={windUnit} onUnit={setUnit} onWind={setWindUnit}/><ThemeToggle theme={theme} onToggle={()=>setTheme(theme==='system'?'dark':theme==='dark'?'light':'system')}/></div></header>
- <section className="intro" id="top"><div><span className="eyebrow">EL TIEMPO, CON OTRA PERSPECTIVA</span><h1>El cielo de hoy,<br/><em>a tu manera.</em></h1><p>Previsión precisa para cada momento de tu día.</p></div><span className="live-indicator"><i/> DATOS EN DIRECTO</span></section>
- <SearchBar onSelect={setLocation} onLocate={geo.getLocation} locating={geo.loading}/>{geo.error&&<p className="inline-error" role="alert">{geo.error}</p>}
- <Favorites items={favorites} current={location} onSelect={setLocation} onToggle={toggleFavorite}/>
- {loading&&!weather?<Skeletons/>:error&&!weather?<ErrorMessage message={error} onRetry={retry}/>:weather&&<><div className="dashboard-grid"><CurrentWeather weather={weather} location={location} unit={unit} windUnit={windUnit}/><div className="right-column"><HourlyForecast weather={weather} unit={unit}/><TemperatureChart weather={weather} unit={unit}/></div></div><DailyForecast weather={weather} unit={unit} windUnit={windUnit}/>{error&&<p className="inline-error">{error}</p>}</>}
- <footer><span>WEATHERFLOW</span><span>Datos meteorológicos de <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a></span></footer></div></main>
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import SearchBar from './components/SearchBar';
+import CurrentWeather from './components/CurrentWeather';
+import HourlyForecast from './components/HourlyForecast';
+import Conditions from './components/Conditions';
+import DailyForecast from './components/DailyForecast';
+import WeatherBackground from './components/WeatherBackground';
+import Favorites from './components/Favorites';
+import UnitToggle from './components/UnitToggle';
+import Skeletons from './components/Skeletons';
+import ErrorMessage from './components/ErrorMessage';
+import useWeather from './hooks/useWeather';
+import useGeolocation from './hooks/useGeolocation';
+import useLocalStorage from './hooks/useLocalStorage';
+import { getWeatherInfo } from './utils/weatherCodes';
+import { THEME_COLOR, fallbackPhase, getSkyState } from './utils/sky';
+
+const DEFAULT = { name: 'Barcelona', admin: 'Cataluña', country: 'España', latitude: 41.3851, longitude: 2.1734 };
+
+const same = (a, b) => a.latitude === b.latitude && a.longitude === b.longitude;
+
+export default function App() {
+  const [location, setLocation] = useLocalStorage('wf-location', DEFAULT);
+  const [favorites, setFavorites] = useLocalStorage('wf-favorites', []);
+  const [unit, setUnit] = useLocalStorage('wf-temperature', 'C');
+  const [windUnit, setWindUnit] = useLocalStorage('wf-wind', 'kmh');
+  const geo = useGeolocation();
+  const { weather, loading, error, retry } = useWeather(location.latitude, location.longitude);
+
+  // Un cambio de ciudad no debe pintar de golpe el cielo equivocado:
+  // mientras carga se conserva el último cielo conocido.
+  const lastSky = useRef({ phase: fallbackPhase(), sky: 'clear', wet: null, kind: 'clear' });
+  const sky = useMemo(() => (weather ? getSkyState(weather) : null), [weather]);
+  const info = useMemo(() => (weather ? getWeatherInfo(weather.current.weather_code) : null), [weather]);
+  if (sky && info) lastSky.current = { phase: sky.phase, sky: info.sky, wet: info.wet, kind: info.kind };
+  const scene = lastSky.current;
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.phase = scene.phase;
+    root.dataset.sky = scene.sky;
+    document.getElementById('theme-color')?.setAttribute('content', THEME_COLOR[scene.phase]);
+  }, [scene.phase, scene.sky]);
+
+  useLayoutEffect(() => {
+    if (geo.location) {
+      setLocation({ ...geo.location, name: 'Mi ubicación', admin: 'Ubicación actual', country: '' });
+    }
+  }, [geo.location, setLocation]);
+
+  const isFavorite = favorites.some((place) => same(place, location));
+  const toggleFavorite = () =>
+    setFavorites((list) => (list.some((p) => same(p, location)) ? list.filter((p) => !same(p, location)) : [...list, location]));
+  const removeFavorite = (place) => setFavorites((list) => list.filter((p) => !same(p, place)));
+
+  const status = weather
+    ? `Previsión actualizada para ${location.name}`
+    : loading
+      ? `Cargando la previsión de ${location.name}`
+      : '';
+
+  return (
+    <>
+      <WeatherBackground wet={scene.wet} kind={scene.kind} />
+      <a className="skip-link" href="#contenido">
+        Saltar al contenido
+      </a>
+
+      <div className="app">
+        <header className="topbar">
+          <a className="brand" href="./" aria-label="WeatherFlow, inicio">
+            <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true">
+              <path d="M3 21a11 11 0 0 1 22 0" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+              <circle cx="14" cy="10" r="3.2" fill="currentColor" />
+              <path d="M2 24.5h24" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+            <span>weatherflow</span>
+          </a>
+          <SearchBar onSelect={setLocation} onLocate={geo.getLocation} locating={geo.loading} />
+          <UnitToggle unit={unit} windUnit={windUnit} onUnit={setUnit} onWind={setWindUnit} />
+        </header>
+
+        <Favorites items={favorites} current={location} onSelect={setLocation} onRemove={removeFavorite} />
+        {geo.error && (
+          <p className="notice" role="alert">
+            {geo.error}
+          </p>
+        )}
+
+        <main id="contenido" tabIndex={-1}>
+          <p className="sr-only" role="status" aria-live="polite">
+            {status}
+          </p>
+
+          {!weather && error ? (
+            <ErrorMessage message={error} onRetry={retry} />
+          ) : !weather ? (
+            <Skeletons />
+          ) : (
+            <>
+              <CurrentWeather
+                weather={weather}
+                location={location}
+                unit={unit}
+                windUnit={windUnit}
+                sky={sky}
+                isFavorite={isFavorite}
+                onFavorite={toggleFavorite}
+              />
+              <div className="stack">
+                <HourlyForecast weather={weather} unit={unit} />
+                <Conditions weather={weather} unit={unit} windUnit={windUnit} />
+                <DailyForecast weather={weather} unit={unit} windUnit={windUnit} />
+              </div>
+              {error && (
+                <p className="notice" role="alert">
+                  {error}{' '}
+                  <button type="button" className="link" onClick={retry}>
+                    Reintentar
+                  </button>
+                </p>
+              )}
+            </>
+          )}
+        </main>
+
+        <footer className="footer">
+          <p>
+            Datos de{' '}
+            <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">
+              Open-Meteo
+            </a>
+          </p>
+        </footer>
+      </div>
+    </>
+  );
 }
